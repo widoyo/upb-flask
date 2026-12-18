@@ -1,11 +1,75 @@
+import base64
 import datetime
 import calendar
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_
+from flask import current_app as app
+from upb_app import db
+from upb_app.models import Foto
+import os
 
 weekday_name = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jum'at", "Sabtu"]
 month_name = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli",
                 "Agustus", "September", "Oktober", "November", "Desember"]
+
+def save_foto_terstruktur(
+    raw_base64,
+    obj_type,
+    obj_id,
+    keterangan,
+    tanggal_obj,
+    replace=False,
+    origin_last_modified=None
+):
+    if not raw_base64 or ',' not in raw_base64:
+        raise ValueError("Format base64 foto tidak valid")
+
+    header, encoded = raw_base64.split(',', 1)
+    f_ext = 'jpg'
+    if ':' in header and '/' in header:
+        f_ext = header.split(':')[1].split('/')[1].split(';')[0]
+        if f_ext == 'jpeg':
+            f_ext = 'jpg'
+
+    imgdata = base64.b64decode(encoded)
+    sub_folder = os.path.join(
+        obj_type,
+        tanggal_obj.strftime('%Y'),
+        tanggal_obj.strftime('%m')
+    )
+
+    foto = None
+    if replace:
+        foto = Foto.query.filter_by(obj_type=obj_type, obj_id=obj_id).first()
+
+    if foto:
+        old_file = os.path.join(app.config['SAVE_DIR'], foto.url)
+        if os.path.exists(old_file):
+            os.remove(old_file)
+        foto.keterangan = keterangan
+        if origin_last_modified is not None:
+            foto.origin_last_modified = origin_last_modified
+    else:
+        foto = Foto(
+            url="temp",
+            obj_type=obj_type,
+            obj_id=obj_id,
+            keterangan=keterangan,
+            origin_last_modified=origin_last_modified
+        )
+        db.session.add(foto)  # type: ignore
+        db.session.flush()  # type: ignore ambil ID foto sebelum commit
+
+    filename = f"{foto.id}.{f_ext}"
+    img_file = os.path.join(app.config['UPLOAD_FOLDER'], sub_folder, filename)
+    save_file = os.path.join(app.config['SAVE_DIR'], img_file)
+
+    os.makedirs(os.path.dirname(save_file), exist_ok=True)
+    with open(save_file, 'wb') as f:
+        f.write(imgdata)
+
+    foto.url = img_file
+    return foto
 
 
 def query_with_sampling_range(model, start, end):

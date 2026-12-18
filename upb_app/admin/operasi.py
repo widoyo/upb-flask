@@ -216,55 +216,34 @@ def insert_tma(bend_id, hari, jam, tma, vol, foto):
             "bendungan_id": bend_id
         }
         row = ManualTma.query.filter(
-                                    ManualTma.sampling == obj_dict['sampling'],
-                                    ManualTma.bendungan_id == obj_dict['bendungan_id']
-                                ).first()
+            ManualTma.sampling == obj_dict['sampling'],
+            ManualTma.bendungan_id == obj_dict['bendungan_id']
+        ).first()
+
         if row:
             for key, value in obj_dict.items():
                 setattr(row, key, value)
         else:
-            tma = ManualTma(**obj_dict)
-            db.session.add(tma)
-        db.session.commit()
+            row = ManualTma(**obj_dict)
+            db.session.add(row)
 
-        # add foto
-        new_id = row.id if row else tma.id
-        latest = Foto.query.order_by(Foto.id.desc()).first()
-        f_ext = foto.split(':')[1].split('/')[1].split(';')[0]
-        imageStr = foto.split(',')[1]
-        random_str = str(uuid.uuid4())
-        filename = f"tma_bendungan_{bend_id}_{hari}_{jam}_{random_str}.{f_ext}"
-        img_file = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-        save_file = os.path.join(app.config['SAVE_DIR'], img_file)
+        db.session.flush()  # dapat row.id tanpa perlu commit dua kali
 
-        # convert base64 into image file and then save it
-        imgdata = base64.b64decode(imageStr)
-        with open(save_file, 'wb') as f:
-            f.write(imgdata)
-
-        foto = Foto.query.filter(Foto.obj_type=="manual_tma", Foto.obj_id==new_id).first()
-        if foto:
-            old_file = os.path.join(app.config['SAVE_DIR'], foto.url)
-            if os.path.exists(old_file):
-                os.remove(old_file)
-
-            foto.url = img_file
-        else:
-            foto = Foto(
-                url=img_file,
-                obj_type="manual_tma",
-                obj_id=new_id
-            )
-            foto.keterangan = f"TMA Bendungan <{bend_id}> {hari} {jam}"
-            db.session.add(foto)
+        save_foto_terstruktur(
+            raw_base64=foto,
+            obj_type="manual_tma",
+            obj_id=row.id,
+            keterangan=f"TMA Bendungan <{bend_id}> {hari} {jam}",
+            tanggal_obj=sampling,
+            replace=True  # otomatis ganti foto lama jika jam & tanggal sama
+        )
 
         db.session.commit()
-
         flash('TMA berhasil ditambahkan !', 'success')
     except Exception as e:
         db.session.rollback()
-        print(f"TMA Manual Error : {e}")
-        flash(f"Terjadi kesalahan saat mencoba menyimpan data", 'danger')
+        print(f"TMA Manual Error : {e}", flush=True)
+        flash("Terjadi kesalahan saat mencoba menyimpan data", 'danger')
 
 
 @bp.route('/bendungan/operasi/tma/update', methods=['POST'])  # @login_required

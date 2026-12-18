@@ -5,7 +5,7 @@ from upb_app.models import Bendungan, Embung, Users, KegiatanEmbung, Foto, wil_s
 from upb_app.models import ManualTmaEmbung, ManualDailyEmbung
 from upb_app import db
 from upb_app import admin_only, role_check_embung
-from upb_app.helper import day_range
+from upb_app.helper import day_range, save_foto_terstruktur
 from sqlalchemy import and_
 from telegram import Bot
 from upb_app import app
@@ -243,33 +243,20 @@ def galeri():
 @login_required
 @admin_only
 def add_galeri():
-    latest = Foto.query.order_by(Foto.id.desc()).first()
-    raw = request.form.get('foto')
-    imageStr = raw.split(',')[1]
-    filename = f"galeri_{latest.id}_{request.form.get('filename')}"
-    img_file = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-    save_file = os.path.join(app.config['SAVE_DIR'], img_file)
-
-    # print(imageStr)
-    # print(filename)
-
     try:
-        # convert base64 into image file and then save it
-        imgdata = base64.b64decode(imageStr)
-        with open(save_file, 'wb') as f:
-            f.write(imgdata)
-
-        foto = Foto(
-            url=img_file,
+        foto = save_foto_terstruktur(
+            raw_base64=request.form.get('foto'),
             obj_type="gallery",
-            showcase=True
+            obj_id=None,
+            keterangan=None,
+            tanggal_obj=datetime.datetime.now()
         )
-        db.session.add(foto)
+        foto.showcase = True
         db.session.commit()
-
         return "success"
     except Exception as e:
-        print(f"error : {e}")
+        db.session.rollback()
+        print(f"ERROR ADD GALERI: {e}", flush=True)
         return "error"
 
 

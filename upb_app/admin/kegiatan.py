@@ -1,3 +1,9 @@
+import datetime
+import calendar
+import base64
+import csv
+import os
+import io
 from flask import Blueprint, request, render_template, redirect, url_for, jsonify, flash, Response, abort
 from flask_login import login_required, current_user
 from flask_wtf.csrf import generate_csrf
@@ -8,12 +14,8 @@ from upb_app.models import Kegiatan, Foto, Bendungan, Embung, Petugas, Pemelihar
 from upb_app.models import KegiatanEmbung, wil_sungai
 from upb_app.forms import AddKegiatan, RencanaPemeliharaan, LaporPemeliharaan, RencanaEmbung, PencapaianEmbung
 from upb_app import app, db, admin_only, petugas_only, role_check, role_check_embung
-import datetime
-import calendar
-import base64
-import csv
-import os
-import io
+
+from upb_app.helper import save_foto_terstruktur
 
 from upb_app.admin import bp
 # bp = Blueprint('kegiatan', __name__)
@@ -193,36 +195,30 @@ def kegiatan_add(bendungan_id):
 
     form = AddKegiatan()
     if form.validate_on_submit():
-        last_foto = Foto.query.order_by(Foto.id.desc()).first()
-        new_id = 1 if not last_foto else (last_foto.id + 1)
-        print(new_id)
         try:
-            raw = form.foto.data
-            # imageStr = base64.b64encode(raw).decode('ascii')
-            imageStr = raw.split(',')[1]
-            filename = f"kegiatan_{new_id}_{form.filename.data}"
-            foto = save_image(imageStr, filename)
-            foto.keterangan = form.keterangan.data
-
             kegiatan = Kegiatan(
                 sampling=form.sampling.data,
                 petugas=form.petugas.data,
                 uraian=form.keterangan.data,
                 bendungan_id=bendungan_id
             )
-            print("saving kegiatan")
             db.session.add(kegiatan)
-            db.session.add(foto)
-            db.session.commit()
+            db.session.flush()  # ambil kegiatan.id sebelum commit
 
-            foto.obj_id = kegiatan.id
+            foto = save_foto_terstruktur(
+                raw_base64=form.foto.data,
+                obj_type="kegiatan",
+                obj_id=kegiatan.id,
+                keterangan=form.keterangan.data,
+                tanggal_obj=form.sampling.data
+            )
             kegiatan.foto_id = foto.id
-            db.session.commit()
 
+            db.session.commit()
             flash('Tambah Kegiatan berhasil !', 'success')
         except Exception as e:
             db.session.rollback()
-            print(e)
+            print(f"ERROR KEGIATAN ADD: {e}", flush=True)
             flash(f"Terjadi Error saat menyimpan data Kegiatan : {e}", 'danger')
 
     return redirect(url_for('admin.kegiatan_bendungan', bendungan_id=bend.id))
@@ -369,30 +365,31 @@ def pemeliharaan_rencana(bendungan_id):
 @role_check
 def pemeliharaan_lapor(bendungan_id):
     if not request.form.get('jenis'):
-        flash(f"Rencana Pemeliharaan kosong", 'danger')
+        flash("Rencana Pemeliharaan kosong", 'danger')
         return "error"
 
+    sampling_str = request.form.get('sampling')
     # check if rencana exist
-    date, start, end = week_range(date=request.form.get('sampling'))
-    rencana = row = Pemeliharaan.query.filter(
-                                Pemeliharaan.sampling >= start.strftime("%Y-%m-%d"),
-                                Pemeliharaan.sampling <= end.strftime("%Y-%m-%d"),
-                                Pemeliharaan.is_rencana == '1',
-                                Pemeliharaan.bendungan_id == bendungan_id,
-                                Pemeliharaan.jenis == request.form.get('jenis')
-                            ).first()
+    date, start, end = week_range(date=sampling_str)
+    rencana = Pemeliharaan.query.filter(
+        Pemeliharaan.sampling >= start.strftime("%Y-%m-%d"),
+        Pemeliharaan.sampling <= end.strftime("%Y-%m-%d"),
+        Pemeliharaan.is_rencana == '1',
+        Pemeliharaan.bendungan_id == bendungan_id,
+        Pemeliharaan.jenis == request.form.get('jenis')
+    ).first()
     if not rencana:
         return "rencana_not_found"
 
     row = Pemeliharaan.query.filter(
-                                Pemeliharaan.sampling == request.form.get('sampling'),
-                                Pemeliharaan.is_rencana == '0',
-                                Pemeliharaan.bendungan_id == bendungan_id,
-                                Pemeliharaan.jenis == request.form.get('jenis')
-                            ).first()
-    obj = None
+        Pemeliharaan.sampling == sampling_str,
+        Pemeliharaan.is_rencana == '0',
+        Pemeliharaan.bendungan_id == bendungan_id,
+        Pemeliharaan.jenis == request.form.get('jenis')
+    ).first()
+
     obj_dict = {
-        'sampling': request.form.get('sampling'),
+        'sampling': sampling_str,
         'is_rencana': '0',
         'jenis': request.form.get('jenis'),
         'nilai': float(request.form.get('progress')),
@@ -400,50 +397,38 @@ def pemeliharaan_lapor(bendungan_id):
         'bendungan_id': bendungan_id
     }
     petugas = [int(id) for id in request.form.get('petugas').split(',')]
-    if row:
-        for key, value in obj_dict.items():
-            setattr(row, key, value)
-        row.set_petugas(petugas)
-    else:
-        obj = Pemeliharaan(**obj_dict)
-        db.session.add(obj)
 
     try:
+        if row:
+            for key, value in obj_dict.items():
+                setattr(row, key, value)
+            target_obj = row
+        else:
+            target_obj = Pemeliharaan(**obj_dict)
+            db.session.add(target_obj)
+
+        # Ambil target_obj.id tanpa commit permanen dulu
+        db.session.flush()
+        target_obj.set_petugas(petugas)
+
+        # Simpan foto ke static/img/foto/pemeliharaan/YYYY/MM/{foto.id}.jpg
+        tgl_sampling = datetime.datetime.strptime(sampling_str, '%Y-%m-%d')
+        save_foto_terstruktur(
+            raw_base64=request.form.get('foto'),
+            obj_type="pemeliharaan",
+            obj_id=target_obj.id,
+            keterangan=request.form.get('keterangan_foto'),
+            tanggal_obj=tgl_sampling
+        )
+
         db.session.commit()
-    except Exception:
+        flash('Rencana Pemeliharaan berhasil ditambahkan !', 'success')
+        return "success"
+    except Exception as e:
         db.session.rollback()
-        flash(f"Terjadi Error", 'danger')
+        print(f"ERROR PEMELIHARAAN LAPOR: {e}", flush=True)
+        flash("Terjadi Error", 'danger')
         return "error"
-
-    # set association table for pemeliharaan-petugas
-    if obj:
-        obj.set_petugas(petugas)
-    flash('Rencana Pemeliharaan berhasil ditambahkan !', 'success')
-
-    # add foto
-    new_id = obj.id if obj else row.id
-    latest = Foto.query.order_by(Foto.id.desc()).first()
-    raw = request.form.get('foto')
-    imageStr = raw.split(',')[1]
-    filename = f"pemeliharaan_{latest.id}_{request.form.get('filename')}"
-    img_file = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-    save_file = os.path.join(app.config['SAVE_DIR'], img_file)
-
-    # convert base64 into image file and then save it
-    imgdata = base64.b64decode(imageStr)
-    with open(save_file, 'wb') as f:
-        f.write(imgdata)
-
-    foto = Foto(
-        url=img_file,
-        obj_type="pemeliharaan",
-        obj_id=new_id
-    )
-    foto.keterangan = request.form.get('keterangan_foto')
-    db.session.add(foto)
-    db.session.commit()
-
-    return "success"
 
 
 @bp.route('/bendungan/<bendungan_id>/pemeliharaan/<pem_id>/petugas', methods=['POST'])
@@ -462,37 +447,25 @@ def pemeliharaan_petugas(bendungan_id, pem_id):
 @login_required
 @role_check
 def pemeliharaan_foto(bendungan_id, pem_id):
-
-    latest = Foto.query.order_by(Foto.id.desc()).first()
-    raw = request.form.get('foto')
-    imageStr = raw.split(',')[1]
-    filename = f"pemeliharaan_{latest.id}_{request.form.get('filename')}"
-    img_file = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-    save_file = os.path.join(app.config['SAVE_DIR'], img_file)
-
-    # print(imageStr)
-    # print(filename)
-    print(request.form.get(f"keterangan"))
+    pem = Pemeliharaan.query.get(pem_id)
+    if not pem:
+        return "not_found"
 
     try:
-        # convert base64 into image file and then save it
-        imgdata = base64.b64decode(imageStr)
-        with open(save_file, 'wb') as f:
-            f.write(imgdata)
-
-        foto = Foto(
-            url=img_file,
+        save_foto_terstruktur(
+            raw_base64=request.form.get('foto'),
             obj_type="pemeliharaan",
-            obj_id=pem_id
+            obj_id=pem_id,
+            keterangan=request.form.get('keterangan'),
+            tanggal_obj=pem.sampling
         )
-        foto.keterangan = request.form.get(f"keterangan")
-        db.session.add(foto)
         db.session.commit()
-
         return "success"
-    except Exception:
+    except Exception as e:
+        db.session.rollback()
+        print(f"ERROR PEMELIHARAAN FOTO: {e}", flush=True)
         return "error"
-
+    
 
 @bp.route('/bendungan/pemeliharaan/update', methods=['POST'])  # @login_required
 def pemeliharaan_update():
@@ -723,38 +696,28 @@ def kegiatan_embung_update(embung_id):
 @role_check_embung
 def kegiatan_embung_foto(embung_id):
     keg_id = request.form.get('keg_id')
-
-    latest = Foto.query.order_by(Foto.id.desc()).first()
-    raw = request.form.get('foto')
-    try:
-        imageStr = raw.split(',')[1]
-    except IndexError:
-        return "error"
-    filename = f"kegiatan_embung_{latest.id}_{request.form.get('filename')}"
-    img_file = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-    save_file = os.path.join(app.config['SAVE_DIR'], img_file)
-
-    last_modified = datetime.datetime.strptime(request.form.get('last_modified'), "%Y-%m-%dT%H:%M:%S.%fZ")
+    keg = KegiatanEmbung.query.get(keg_id)
+    if not keg:
+        return "not_found"
 
     try:
-        # convert base64 into image file and then save it
-        imgdata = base64.b64decode(imageStr)
-        with open(save_file, 'wb') as f:
-            f.write(imgdata)
-
-        foto = Foto(
-            url=img_file,
+        last_modified = datetime.datetime.strptime(
+            request.form.get('last_modified'),
+            "%Y-%m-%dT%H:%M:%S.%fZ"
+        )
+        save_foto_terstruktur(
+            raw_base64=request.form.get('foto'),
             obj_type="kegiatan_embung",
             obj_id=keg_id,
+            keterangan=request.form.get('keterangan'),
+            tanggal_obj=keg.sampling,
             origin_last_modified=last_modified
         )
-        foto.keterangan = request.form.get(f"keterangan")
-        db.session.add(foto)
         db.session.commit()
-
         return "success"
     except Exception as e:
-        print(e)
+        db.session.rollback()
+        print(f"ERROR KEGIATAN EMBUNG FOTO: {e}", flush=True)
         return "error"
 
 
