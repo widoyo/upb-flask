@@ -9,6 +9,7 @@ from upb_app.helper import day_range, save_foto_terstruktur
 from sqlalchemy import and_
 from telegram import Bot
 from upb_app import app
+from upb_app.helper import save_foto_terstruktur
 import datetime
 import base64
 import uuid
@@ -290,28 +291,22 @@ def foto_update():
     foto = Foto.query.get(int(foto_id))
 
     if foto:
-        imageStr = foto_base64.split(',')[1]
-        f_ext = foto_base64.split(':')[1].split('/')[1].split(';')[0]
-
-        filename = foto.url.split("/")[-1]
-        new_filename = "_".join(filename.split("_")[:-1]) + f"_{str(uuid.uuid4())}.{f_ext}"
-        img_file = os.path.join(app.config['UPLOAD_FOLDER'], new_filename)
-        save_file = os.path.join(app.config['SAVE_DIR'], img_file)
-
-        # convert base64 into image file and then save it
-        imgdata = base64.b64decode(imageStr)
-        with open(save_file, 'wb') as f:
-            f.write(imgdata)
-
-        # delete the old file
-        old_file = os.path.join(app.config['SAVE_DIR'], foto.url)
-        if os.path.exists(old_file):
-            os.remove(old_file)
-
-        foto.url = img_file
-        db.session.commit()
-
-        flash('Foto berhasil di update !', 'success')
+        try:
+            tanggal_obj = foto.c_date or datetime.datetime.now()
+            save_foto_terstruktur(
+                raw_base64=foto_base64,
+                obj_type=foto.obj_type,
+                obj_id=foto.obj_id,
+                keterangan=foto.keterangan,
+                tanggal_obj=tanggal_obj,
+                replace=True
+            )
+            db.session.commit()
+            flash('Foto berhasil di update !', 'success')
+        except Exception as e:
+            db.session.rollback()
+            print(f"ERROR FOTO UPDATE: {e}", flush=True)
+            flash('Gagal mengupdate foto !', 'danger')
     else:
         flash('Foto tidak ditemukan !', 'danger')
 
