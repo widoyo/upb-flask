@@ -4,7 +4,7 @@ from flask_login import login_required, current_user
 from flask_wtf.csrf import generate_csrf
 from sqlalchemy import and_, extract
 from sqlalchemy.exc import IntegrityError
-from upb_app.helper import month_range, day_range, query_with_sampling_range, row2dict
+from upb_app.helper import month_range, day_range, query_with_sampling_range, row2dict, save_foto_terstruktur
 from upb_app.models import ManualDaily, ManualTma, ManualPiezo, ManualVnotch
 from upb_app.models import Bendungan, BendungAlert, CurahHujanTerkini
 from upb_app.models import Embung, ManualTmaEmbung, ManualDailyEmbung, Foto, wil_sungai
